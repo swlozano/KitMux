@@ -2,8 +2,7 @@
 
 Pantallas:
 - `SplashScreen`: el logo centrado, como el arranque de la app Android.
-- `MainScreen`: la lista de dispositivos vinculados.
-- `DeviceScreen`: el detalle de un dispositivo, con las carpetas añadidas para sincronizar.
+- `MainScreen`: las carpetas para sincronizar y, abajo, un carrusel con los dispositivos.
 - `FolderScreen`: el detalle de una carpeta, con la lista de sus canciones.
 
 Sigue automáticamente el modo claro/oscuro del sistema.
@@ -16,7 +15,7 @@ from pathlib import Path
 from tkinter import filedialog
 
 import customtkinter as ctk
-from PIL import Image, ImageDraw, ImageTk
+from PIL import Image, ImageChops, ImageDraw, ImageTk
 
 import kitmux_theme as theme
 
@@ -25,7 +24,9 @@ ASSETS = Path(__file__).resolve().parent / "assets"
 # Nombre del cursor de mano según la plataforma (CustomTkinter usa "pointinghand" en macOS).
 HAND_CURSOR = "pointinghand" if sys.platform == "darwin" else "hand2"
 
-# --- Datos de ejemplo (aún no hay dispositivos ni carpetas reales) ---------
+CAROUSEL_HEIGHT = 150  # alto de la tarjeta seleccionada (el carrusel de dispositivos)
+
+# --- Datos de ejemplo (aún no hay datos reales) ----------------------------
 
 SAMPLE_DEVICES = [
     ("KitMux moto g(60)", True),
@@ -35,16 +36,16 @@ SAMPLE_DEVICES = [
 ]
 
 SAMPLE_FOLDERS = [
-    ("Música", "~/Music/KitMux"),
-    ("Podcasts", "~/Música/Podcasts"),
-    ("Rap español", "~/Descargas/Rap"),
-    ("Rock clásico", "~/Música/Rock"),
-    ("Electrónica", "~/Música/Electrónica"),
-    ("Jazz", "~/Música/Jazz"),
-    ("Clásica", "~/Música/Clásica"),
-    ("Reggaetón", "~/Descargas/Reggaetón"),
-    ("Bandas sonoras", "~/Música/Bandas sonoras"),
-    ("Música compartida", "~/Compartida/Música"),
+    ("Música", "~/Music/KitMux", 100, 100),
+    ("Podcasts", "~/Música/Podcasts", 12, 40),
+    ("Rap español", "~/Descargas/Rap", 0, 85),
+    ("Rock clásico", "~/Música/Rock", 34, 34),
+    ("Electrónica", "~/Música/Electrónica", 7, 120),
+    ("Jazz", "~/Música/Jazz", 0, 26),
+    ("Clásica", "~/Música/Clásica", 58, 60),
+    ("Reggaetón", "~/Descargas/Reggaetón", 0, 45),
+    ("Bandas sonoras", "~/Música/Bandas sonoras", 19, 30),
+    ("Música compartida", "~/Compartida/Música", 0, 210),
 ]
 
 SAMPLE_SONGS = [
@@ -57,6 +58,9 @@ SAMPLE_SONGS = [
     ("Wonderwall", "Oasis", "4:18"),
     ("Vivir Mi Vida", "Marc Anthony", "4:12"),
 ]
+
+
+# --- Recursos gráficos ------------------------------------------------------
 
 
 def _asset(name: str) -> Image.Image:
@@ -73,14 +77,56 @@ def _wordmark() -> ctk.CTkImage:
     )
 
 
-def _phone_icon(color: str) -> Image.Image:
-    """Icono de móvil dibujado a mano (sin dependencias de iconos externos)."""
-    canvas = 96
-    img = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
+_PHONE_BASE: Image.Image | None = None
+
+
+def _phone_base() -> Image.Image:
+    """Dibuja una sola vez el móvil en color y lo recorta a su contorno."""
+    global _PHONE_BASE
+    if _PHONE_BASE is not None:
+        return _PHONE_BASE
+
+    size = 512
+    s = size / 512
+    outline, body, band, shine = "#2B3A4A", "#2196F3", "#1E88E5", "#90CAF9"
+
+    def box(values):
+        return [v * s for v in values]
+
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    draw.rounded_rectangle([32, 14, 64, 82], radius=9, outline=color, width=7)
-    draw.ellipse([44, 70, 52, 78], fill=color)  # indicador inferior
-    return img
+    draw.rounded_rectangle(box([128, 34, 384, 478]), radius=int(46 * s), fill=outline)  # contorno
+    screen = [152, 58, 360, 454]
+    draw.rounded_rectangle(box(screen), radius=int(30 * s), fill=body)  # pantalla
+
+    # banda inferior, recortada a la forma de la pantalla
+    mask = Image.new("L", (size, size), 0)
+    ImageDraw.Draw(mask).rounded_rectangle(box(screen), radius=int(30 * s), fill=255)
+    bottom = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    ImageDraw.Draw(bottom).rectangle(box([152, 372, 360, 454]), fill=band)
+    bottom.putalpha(ImageChops.multiply(bottom.getchannel("A"), mask))
+    img = Image.alpha_composite(img, bottom)
+    draw = ImageDraw.Draw(img)
+
+    draw.rounded_rectangle(box([226, 76, 286, 94]), radius=int(9 * s), fill=outline)  # altavoz
+    for x0, y0, x1, y1 in ((196, 312, 268, 222), (228, 330, 300, 240)):  # rayas
+        draw.line(box([x0, y0, x1, y1]), fill=shine, width=int(15 * s))
+        for cx, cy in ((x0, y0), (x1, y1)):  # extremos redondeados
+            r = int(7.5 * s)
+            draw.ellipse([cx * s - r, cy * s - r, cx * s + r, cy * s + r], fill=shine)
+
+    _PHONE_BASE = img.crop(img.getbbox())  # recortado al móvil
+    return _PHONE_BASE
+
+
+def _phone_badge(display_height: int) -> ctk.CTkImage:
+    """Icono del móvil al alto indicado (proporcional, sin deformar la imagen)."""
+    img = _phone_base()
+    return ctk.CTkImage(
+        light_image=img,
+        dark_image=img,
+        size=(round(display_height * img.width / img.height), display_height),
+    )
 
 
 def _folder_icon(color: str) -> Image.Image:
@@ -104,15 +150,10 @@ def _note_icon(color: str) -> Image.Image:
 
 
 def _sync_icon(color: str) -> Image.Image:
-    """Icono de sincronización: dos arcos con punta de flecha."""
-    canvas = 96
-    img = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-    box = [20, 20, 76, 76]
-    draw.arc(box, start=210, end=330, fill=color, width=9)  # arco de arriba
-    draw.arc(box, start=30, end=150, fill=color, width=9)  # arco de abajo
-    draw.polygon([(66, 22), (82, 34), (62, 42)], fill=color)  # punta derecha
-    draw.polygon([(30, 74), (14, 62), (34, 54)], fill=color)  # punta izquierda
+    """Icono de sincronización: se usa la silueta de `assets/sync.png`, teñida con el color del tema."""
+    alpha = Image.open(ASSETS / "sync.png").convert("RGBA").getchannel("A")
+    img = Image.new("RGBA", alpha.size, color)
+    img.putalpha(alpha)
     return img
 
 
@@ -122,6 +163,20 @@ def _icon_image(draw_icon) -> ctk.CTkImage:
         dark_image=draw_icon(theme.ON_SURFACE_VARIANT[1]),
         size=(24, 24),
     )
+
+
+_SYNC_IMAGE: ctk.CTkImage | None = None
+
+
+def _sync_image() -> ctk.CTkImage:
+    """Icono de sincronización, cacheado (se usa en varias filas a la vez)."""
+    global _SYNC_IMAGE
+    if _SYNC_IMAGE is None:
+        _SYNC_IMAGE = _icon_image(_sync_icon)
+    return _SYNC_IMAGE
+
+
+# --- Utilidades de ratón ----------------------------------------------------
 
 
 def set_hand_cursor(widget, recursive: bool = True) -> None:
@@ -140,10 +195,17 @@ def set_hand_cursor(widget, recursive: bool = True) -> None:
             set_hand_cursor(child)
 
 
-def make_clickable(widget: ctk.CTkBaseClass, on_click) -> None:
-    """Hace clicable una fila entera (marco y todos sus hijos) con efecto hover."""
+def make_clickable(widget: ctk.CTkBaseClass, on_click, skip=None) -> None:
+    """Hace clicable una fila entera (marco y todos sus hijos) con efecto hover.
+
+    `skip` es un widget (y su subárbol) que no debe heredar el clic; se usa cuando la fila lleva
+    dentro un botón con su propia acción.
+    """
+    base_color = widget.cget("fg_color")  # se restaura al salir el ratón
 
     def descend(w):
+        if w is skip:
+            return
         yield w
         for child in w.winfo_children():
             yield from descend(child)
@@ -158,7 +220,7 @@ def make_clickable(widget: ctk.CTkBaseClass, on_click) -> None:
 
     def leave(_event):
         if not over(widget):
-            widget.configure(fg_color=theme.SURFACE_CONTAINER_HIGH)
+            widget.configure(fg_color=base_color)
 
     for w in descend(widget):
         w.bind("<Button-1>", lambda e: on_click())
@@ -166,10 +228,50 @@ def make_clickable(widget: ctk.CTkBaseClass, on_click) -> None:
         w.bind("<Leave>", leave)
 
 
+def toolbar_button(master, text: str, command) -> ctk.CTkButton:
+    """Botón redondeado sin fondo para acciones de barra (volver, flechas…)."""
+    return ctk.CTkButton(
+        master,
+        text=text,
+        width=36,
+        height=36,
+        corner_radius=theme.RADIUS["s"],
+        fg_color="transparent",
+        hover_color=theme.SURFACE_CONTAINER_HIGH,
+        text_color=theme.ON_SURFACE_VARIANT,
+        font=ctk.CTkFont(size=20),
+        command=command,
+    )
+
+
+def sync_button(master, command=None) -> ctk.CTkButton:
+    """Botón con el icono de sincronización (sin fondo)."""
+    button = ctk.CTkButton(
+        master,
+        image=_sync_image(),
+        text="",
+        width=36,
+        height=36,
+        corner_radius=theme.RADIUS["s"],
+        fg_color="transparent",
+        hover_color=theme.SURFACE_CONTAINER_HIGH,
+        command=command,
+    )
+    set_hand_cursor(button)  # sin comando, CTk no le pone el cursor de mano solo
+    return button
+
+
+# --- Pantallas --------------------------------------------------------------
+
+
 class Screen(ctk.CTkFrame):
-    """Base de las pantallas: fondo de superficie y un tamaño de ventana sugerido."""
+    """Base de las pantallas: fondo de superficie y un tamaño de ventana sugerido.
+
+    `shows_devices` indica si, con esta pantalla, se ve la banda de dispositivos de abajo.
+    """
 
     window_size = (560, 640)
+    shows_devices = True
 
     def __init__(self, master):
         super().__init__(master, fg_color=theme.SURFACE, corner_radius=0)
@@ -190,28 +292,13 @@ class Screen(ctk.CTkFrame):
         header = ctk.CTkFrame(self, fg_color=theme.SURFACE, corner_radius=0)
         header.grid(row=row, column=0, sticky="ew", padx=theme.SPACE["l"], pady=(theme.SPACE["l"], 0))
         header.grid_columnconfigure(1, weight=1)
-        self.toolbar_button(header, "←", back_command).grid(row=0, column=0, padx=(0, theme.SPACE["s"]))
+        toolbar_button(header, "←", back_command).grid(row=0, column=0, padx=(0, theme.SPACE["s"]))
         ctk.CTkLabel(header, text=title, text_color=theme.ON_SURFACE, font=ctk.CTkFont(size=20, weight="bold")).grid(
             row=0, column=1, sticky="w"
         )
         if trailing_factory is not None:
             trailing_factory(header).grid(row=0, column=2, sticky="e")
         return header
-
-    @staticmethod
-    def toolbar_button(master, text: str, command) -> ctk.CTkButton:
-        return ctk.CTkButton(
-            master,
-            text=text,
-            width=36,
-            height=36,
-            corner_radius=theme.RADIUS["s"],
-            fg_color="transparent",
-            hover_color=theme.SURFACE_CONTAINER_HIGH,
-            text_color=theme.ON_SURFACE_VARIANT,
-            font=ctk.CTkFont(size=20),
-            command=command,
-        )
 
     def build_list(self, row: int, bottom: int | None = None) -> ctk.CTkScrollableFrame:
         """Marco desplazable para el listado, con la columna ya lista para las filas."""
@@ -227,11 +314,33 @@ class Screen(ctk.CTkFrame):
         self.grid_rowconfigure(row, weight=1)
         return frame
 
+    def align_trailing(self, widget: ctk.CTkFrame, row: int, pady) -> None:
+        """Recoloca `widget` para que su borde derecho coincida con el final de las filas del listado.
+
+        Hay que medirlo con la ventana ya dibujada: el listado lleva barra de desplazamiento y sus
+        filas acaban antes que el borde de la pantalla.
+        """
+        self._trailing = (widget, row, pady)
+        self.after(60, self._place_trailing)
+
+    def _place_trailing(self) -> None:
+        widget, row, pady = self._trailing
+        first = getattr(self, "_first_row", None)
+        if not self.winfo_exists() or first is None or first.winfo_width() <= 1:
+            self.after(80, self._place_trailing)  # aún no hay medidas; reintenta
+            return
+        outer = self._list._parent_frame  # marco con la barra de desplazamiento incluida
+        row_right = first.winfo_rootx() + first.winfo_width()
+        list_right = outer.winfo_rootx() + outer.winfo_width()
+        inset = max(list_right - row_right, 0)
+        widget.grid(row=row, column=0, sticky="ew", padx=(theme.SPACE["l"], theme.SPACE["l"] + inset), pady=pady)
+
 
 class SplashScreen(Screen):
     """El logo KitMux centrado, sobre `splash_background`."""
 
     window_size = (520, 360)
+    shows_devices = False
     LOGO_SIZE = 320
 
     def __init__(self, master):
@@ -282,89 +391,186 @@ class ListRow(ctk.CTkFrame):
                 row=1, column=1, sticky="w"
             )
         if trailing_factory is not None:
-            trailing_factory(self).grid(
+            self.trailing = trailing_factory(self)
+            self.trailing.grid(
                 row=0, column=2, rowspan=2 if subtitle else 1, padx=(theme.SPACE["m"], theme.SPACE["l"])
             )
+        else:
+            self.trailing = None
         set_hand_cursor(self)
 
 
+class DeviceCard(ctk.CTkFrame):
+    """Tarjeta de un dispositivo: icono arriba, nombre debajo y, si está seleccionado, el estado.
+
+    La tarjeta seleccionada es más grande; las vecinas van más pequeñas y atenuadas.
+    """
+
+    BIG_SIZE = (200, 150)
+    SMALL_SIZE = (132, 116)
+
+    def __init__(self, master, name: str, online: bool, icon: ctk.CTkImage, selected: bool = False):
+        width, height = self.BIG_SIZE if selected else self.SMALL_SIZE
+        super().__init__(
+            master,
+            width=width,
+            height=height,
+            fg_color="transparent",
+            corner_radius=theme.RADIUS["l"],
+        )
+        self.grid_propagate(False)
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(0, weight=1)  # el hueco sobrante se reparte arriba y abajo,
+        self.grid_rowconfigure(2, weight=1)  # así el contenido queda centrado en la tarjeta
+
+        ctk.CTkLabel(self, image=icon, text="").grid(row=0, column=0)
+
+        ctk.CTkLabel(
+            self,
+            text=name,
+            text_color=theme.ON_SURFACE if selected else theme.ON_SURFACE_VARIANT,
+            font=ctk.CTkFont(size=14 if selected else 12, weight="bold"),
+            anchor="center",
+            justify="center",
+            wraplength=width - 24,
+        ).grid(row=1, column=0)
+        if selected:
+            StatusPill(self, online).grid(row=2, column=0, pady=(0, theme.SPACE["m"]))
+
+
+class DeviceCarousel(ctk.CTkFrame):
+    """Selector de dispositivo: el elegido en el centro (más grande) y flechas ◀ ▶ para cambiar."""
+
+    def __init__(self, master, devices: list[tuple[str, bool]], on_select=None):
+        super().__init__(master, fg_color=theme.SURFACE, corner_radius=0, height=CAROUSEL_HEIGHT)
+        self.devices = devices
+        self.index = 0
+        self._on_select = on_select
+        self._icon = _phone_badge(44)  # el seleccionado
+        self._icon_small = _phone_badge(30)  # los vecinos
+        self._render()
+
+    def select(self, index: int) -> None:
+        self.index = index % len(self.devices)  # da la vuelta en los extremos
+        if self._on_select:
+            self._on_select(self.index, self.devices[self.index])
+        self._render()
+
+    def _render(self) -> None:
+        for child in self.winfo_children():
+            child.destroy()
+        for column, weight in enumerate((0, 1, 0, 1, 0)):  # las columnas 1 y 3 reparten el hueco
+            self.grid_columnconfigure(column, weight=weight)
+
+        count = len(self.devices)
+        if count > 1:
+            toolbar_button(self, "◀", lambda: self.select(self.index - 1)).grid(row=0, column=0, padx=theme.SPACE["m"])
+            toolbar_button(self, "▶", lambda: self.select(self.index + 1)).grid(row=0, column=4, padx=theme.SPACE["m"])
+
+        DeviceCard(self, *self.devices[self.index], self._icon, selected=True).grid(row=0, column=2)
+        if count >= 3:
+            gap = theme.SPACE["xl"]  # separación con el dispositivo seleccionado
+            previous = DeviceCard(self, *self.devices[(self.index - 1) % count], self._icon_small)
+            previous.grid(row=0, column=1, sticky="e", padx=(0, gap))
+            follow = DeviceCard(self, *self.devices[(self.index + 1) % count], self._icon_small)
+            follow.grid(row=0, column=3, sticky="w", padx=(gap, 0))
+            for card, step in ((previous, -1), (follow, 1)):
+                make_clickable(card, lambda step=step: self.select(self.index + step))
+                set_hand_cursor(card)
+
+
 class MainScreen(Screen):
-    """Pantalla principal: el logo, una línea divisoria y la lista de dispositivos."""
+    """Carpetas para sincronizar y, abajo, el carrusel de dispositivos."""
 
     def __init__(self, master):
         super().__init__(master)
         self.build_header()
-        list_frame = self.build_list(row=2)
 
-        icon = _icon_image(_phone_icon)
-        for i, (name, online) in enumerate(SAMPLE_DEVICES):
-            row = ListRow(list_frame, icon, name, trailing_factory=lambda r: StatusPill(r, online))
-            row.grid(row=i, column=0, sticky="ew", pady=(0 if i == 0 else theme.SPACE["s"], 0))
-            make_clickable(row, lambda name=name: self.app.show(DeviceScreen, name))
+        # Icono de sincronización, a la derecha y antes de la lista de carpetas.
+        self._sync_row = ctk.CTkFrame(self, fg_color=theme.SURFACE, corner_radius=0)
+        self._sync_row.grid(row=2, column=0, sticky="ew", padx=theme.SPACE["l"], pady=(theme.SPACE["m"], 0))
+        self._sync_row.grid_columnconfigure(0, weight=1)
+        sync_button(self._sync_row, command=self._toggle_sync_mode).grid(row=0, column=1, sticky="e")
 
-
-class DeviceScreen(Screen):
-    """Detalle de un dispositivo: logo, línea, nombre y carpetas para sincronizar."""
-
-    def __init__(self, master, device_name: str):
-        super().__init__(master)
-        self.device_name = device_name
-        self.build_header()
-        self.build_title_row(row=2, title=device_name, back_command=lambda: self.app.show(MainScreen))
-        # Hueco abajo para que el botón flotante no tape la última carpeta.
-        list_frame = self.build_list(row=3, bottom=96)
-
+        list_frame = self.build_list(row=3, bottom=theme.SPACE["m"])
+        self._list = list_frame
         icon = _icon_image(_folder_icon)
-        for i, (name, path) in enumerate(self.app.folders_for(device_name)):
-            row = ListRow(list_frame, icon, name, subtitle=path)
+        self._first_row = None
+        for i, (name, path, synced, total) in enumerate(self.app.folders):
+            row = ListRow(
+                list_frame,
+                icon,
+                name,
+                subtitle=path,
+                trailing_factory=self._folder_trailing_factory(synced, total),
+            )
             row.grid(row=i, column=0, sticky="ew", pady=(0 if i == 0 else theme.SPACE["s"], 0))
-            make_clickable(row, lambda name=name: self.app.show(FolderScreen, device_name, name))
+            make_clickable(
+                row,
+                lambda name=name: self.app.show(FolderScreen, name),
+                skip=row.trailing if self.app.sync_mode else None,
+            )
+            self._first_row = self._first_row or row
 
-        self._fab().place(relx=1.0, rely=1.0, anchor="se", x=-theme.SPACE["xl"], y=-theme.SPACE["xl"])
+        # Botón de añadir carpeta: debajo de la lista, centrado.
+        self._add_button().grid(row=4, column=0, pady=(0, theme.SPACE["m"]))
+        self.align_trailing(self._sync_row, row=2, pady=(theme.SPACE["m"], 0))
 
-    def _fab(self) -> ctk.CTkButton:
-        """Botón flotante redondo para añadir carpetas, con el fondo de las filas de la lista."""
+    def _folder_trailing_factory(self, synced: int, total: int):
+        """A la derecha de cada carpeta: su contador o, en modo sync, su propio botón de sync."""
+        if self.app.sync_mode:
+            return lambda row: sync_button(row)
+        return lambda row: ctk.CTkLabel(
+            row, text=f"{synced}/{total}", text_color=theme.ON_SURFACE_VARIANT, font=ctk.CTkFont(size=13)
+        )
+
+    def _toggle_sync_mode(self) -> None:
+        """Cambia entre mostrar el contador de cada carpeta y su botón de sincronización."""
+        self.app.sync_mode = not self.app.sync_mode
+        self.app.show(MainScreen)  # repinta la lista
+
+    def _add_button(self) -> ctk.CTkButton:
+        """Botón redondo para añadir carpetas, sin fondo."""
         return ctk.CTkButton(
             self,
             text="+",
             width=56,
             height=56,
             corner_radius=28,
-            fg_color=theme.SURFACE_CONTAINER_HIGH,
-            hover_color=theme.SURFACE_CONTAINER_HIGHEST,
+            fg_color="transparent",
+            hover_color=theme.SURFACE_CONTAINER_HIGH,
             text_color=theme.ON_SURFACE,
             font=ctk.CTkFont(size=26, weight="bold"),
             command=self._add_folder,
         )
 
     def _add_folder(self) -> None:
-        """Añade una carpeta del PC a la lista de este dispositivo (en memoria por ahora)."""
+        """Añade una carpeta del PC a la lista (en memoria por ahora)."""
         chosen = filedialog.askdirectory(title="Elige la carpeta a sincronizar")
         if not chosen:
             return
-        self.app.add_folder(self.device_name, chosen)
-        self.app.show(DeviceScreen, self.device_name)  # repinta la lista
+        self.app.add_folder(chosen)
+        self.app.show(MainScreen)  # repinta la lista
 
 
 class FolderScreen(Screen):
     """Detalle de una carpeta: logo, línea, nombre y la lista de sus canciones."""
 
-    def __init__(self, master, device_name: str, folder_name: str):
+    def __init__(self, master, folder_name: str):
         super().__init__(master)
-        self.device_name = device_name
         self.folder_name = folder_name
         self.build_header()
         self._header = self.build_title_row(
             row=2,
             title=folder_name,
-            back_command=lambda: self.app.show(DeviceScreen, device_name),
-            trailing_factory=self._sync_button,
+            back_command=lambda: self.app.show(MainScreen),
+            trailing_factory=sync_button,
         )
         list_frame = self.build_list(row=3)
         self._list = list_frame
 
         icon = _icon_image(_note_icon)
-        sync = _icon_image(_sync_icon)
+        sync = _sync_image()
         self._first_row = None
         for i, (title, artist, _duration) in enumerate(SAMPLE_SONGS):
             row = ListRow(
@@ -377,34 +583,7 @@ class FolderScreen(Screen):
             row.grid(row=i, column=0, sticky="ew", pady=(0 if i == 0 else theme.SPACE["s"], 0))
             self._first_row = self._first_row or row
 
-        self.after(60, self._align_sync_button)
-
-    def _align_sync_button(self) -> None:
-        """Alinea el botón de sync con el final del fondo de las filas (que acaba antes por la barra)."""
-        if self._first_row is None or self._first_row.winfo_width() <= 1:
-            self.after(80, self._align_sync_button)  # aún no hay medidas; reintenta
-            return
-        outer = self._list._parent_frame  # marco con la barra de desplazamiento incluida
-        row_right = self._first_row.winfo_rootx() + self._first_row.winfo_width()
-        list_right = outer.winfo_rootx() + outer.winfo_width()
-        inset = max(list_right - row_right, 0)
-        self._header.grid(row=2, column=0, sticky="ew", padx=(theme.SPACE["l"], theme.SPACE["l"] + inset), pady=(theme.SPACE["l"], 0))
-
-    @staticmethod
-    def _sync_button(master) -> ctk.CTkButton:
-        """Botón con el icono de sincronización, a la derecha del nombre de la carpeta."""
-        button = ctk.CTkButton(
-            master,
-            image=_icon_image(_sync_icon),
-            text="",
-            width=36,
-            height=36,
-            corner_radius=theme.RADIUS["s"],
-            fg_color="transparent",
-            hover_color=theme.SURFACE_CONTAINER_HIGH,
-        )
-        set_hand_cursor(button)  # sin comando, CTk no le pone el cursor de mano solo
-        return button
+        self.align_trailing(self._header, row=2, pady=(theme.SPACE["l"], 0))
 
 
 class KitMuxApp(ctk.CTk):
@@ -413,30 +592,47 @@ class KitMuxApp(ctk.CTk):
     def __init__(self):
         super().__init__(fg_color=theme.SURFACE)
         self.title("KitMux")
-        self.minsize(420, 360)
+        self.minsize(400, 320)
         self._set_icon()
+        self.grid_rowconfigure(0, weight=1)
+        self.grid_columnconfigure(0, weight=1)
 
         self._container = ctk.CTkFrame(self, fg_color=theme.SURFACE, corner_radius=0)
-        self._container.pack(fill="both", expand=True)
+        self._container.grid(row=0, column=0, sticky="nsew")
         self._screen: Screen | None = None
+        self._applied_size: tuple[int, int] | None = None  # tamaño que fijamos por última vez
 
-        # Carpetas por dispositivo (en memoria; todavía no hay datos reales).
-        self.folders: dict[str, list[tuple[str, str]]] = {name: list(SAMPLE_FOLDERS) for name, _ in SAMPLE_DEVICES}
+        # Carpetas para sincronizar (en memoria; todavía no hay datos reales).
+        self.folders: list[tuple[str, str, int, int]] = list(SAMPLE_FOLDERS)
+        # Con el modo sync activo, cada carpeta muestra su propio botón en vez del contador.
+        self.sync_mode = False
+
+        # Banda de dispositivos: vive en la ventana, así se mantiene al cambiar de pantalla.
+        self._footer = ctk.CTkFrame(self, fg_color=theme.SURFACE, corner_radius=0)
+        self._footer.grid(row=1, column=0, sticky="ew")
+        ctk.CTkFrame(self._footer, height=1, fg_color=theme.OUTLINE_VARIANT, corner_radius=0).pack(fill="x")
+        self.carousel = DeviceCarousel(self._footer, SAMPLE_DEVICES)
+        self.carousel.pack(fill="x", padx=theme.SPACE["l"], pady=theme.SPACE["l"])
 
         self.show(SplashScreen)
         self.after(self.SPLASH_MS, lambda: self.show(MainScreen))
 
-    def folders_for(self, device_name: str) -> list[tuple[str, str]]:
-        return self.folders.setdefault(device_name, [])
-
-    def add_folder(self, device_name: str, path: str) -> None:
-        self.folders_for(device_name).append((Path(path).name or path, path))
+    def add_folder(self, path: str) -> None:
+        self.folders.append((Path(path).name or path, path, 0, 0))
 
     def show(self, screen_cls: type[Screen], *args) -> None:
-        """Muestra una pantalla, sustituyendo la actual."""
+        """Muestra una pantalla, sustituyendo la actual (la banda de dispositivos no se toca)."""
         if self._screen is not None:
             self._screen.destroy()
-        self._center(*screen_cls.window_size)
+        # Solo ajustamos la ventana si la pantalla pide un tamaño distinto: así no se pierde
+        # el tamaño al que la haya redimensionado el usuario al hacer cualquier acción.
+        if screen_cls.window_size != self._applied_size:
+            self._center(*screen_cls.window_size)
+            self._applied_size = screen_cls.window_size
+        if screen_cls.shows_devices:
+            self._footer.grid()
+        else:
+            self._footer.grid_remove()
         self._screen = screen_cls(self._container, *args)
         self._screen.pack(fill="both", expand=True)
 
