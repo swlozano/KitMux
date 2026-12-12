@@ -165,15 +165,47 @@ def _icon_image(draw_icon) -> ctk.CTkImage:
     )
 
 
-_SYNC_IMAGE: ctk.CTkImage | None = None
+_SYNC_IMAGES: dict[bool, ctk.CTkImage] = {}
 
 
-def _sync_image() -> ctk.CTkImage:
-    """Icono de sincronización, cacheado (se usa en varias filas a la vez)."""
-    global _SYNC_IMAGE
-    if _SYNC_IMAGE is None:
-        _SYNC_IMAGE = _icon_image(_sync_icon)
-    return _SYNC_IMAGE
+def _sync_image(active: bool = False) -> ctk.CTkImage:
+    """Icono de sincronización, cacheado. Con `active` va teñido para el fondo destacado."""
+    if active not in _SYNC_IMAGES:
+        color = theme.ON_PRIMARY_CONTAINER if active else theme.ON_SURFACE_VARIANT
+        _SYNC_IMAGES[active] = ctk.CTkImage(
+            light_image=_sync_icon(color[0]),
+            dark_image=_sync_icon(color[1]),
+            size=(24, 24),
+        )
+    return _SYNC_IMAGES[active]
+
+
+_SOLID_SYNC_IMAGES: dict[bool, ctk.CTkImage] = {}
+
+
+def _solid_sync_image(active: bool = False) -> ctk.CTkImage:
+    """Segundo icono de sincronización, teñido según su estado (normal o marcado).
+
+    Es más ancho que alto, así que se encaja en un cuadrado de 24 respetando la proporción.
+    """
+    if active not in _SOLID_SYNC_IMAGES:
+        base = Image.open(ASSETS / "sync_solid.png").convert("RGBA")
+        alpha = base.crop(base.getbbox()).getchannel("A")
+        scale = 24 / max(alpha.size)  # cabe en 24x24 manteniendo la proporción
+
+        color = theme.ON_PRIMARY_CONTAINER if active else theme.ON_SURFACE_VARIANT
+
+        def tinted(channel: str) -> Image.Image:
+            img = Image.new("RGBA", alpha.size, channel)
+            img.putalpha(alpha)
+            return img
+
+        _SOLID_SYNC_IMAGES[active] = ctk.CTkImage(
+            light_image=tinted(color[0]),
+            dark_image=tinted(color[1]),
+            size=(max(round(alpha.width * scale), 1), max(round(alpha.height * scale), 1)),
+        )
+    return _SOLID_SYNC_IMAGES[active]
 
 
 # --- Utilidades de ratón ----------------------------------------------------
@@ -193,6 +225,15 @@ def set_hand_cursor(widget, recursive: bool = True) -> None:
     if recursive:
         for child in widget.winfo_children():
             set_hand_cursor(child)
+
+
+def paint_sync_button(button: ctk.CTkButton, active: bool, solid: bool = False) -> None:
+    """Cambia el estado (marcado o no) de un botón de sync ya creado."""
+    button.configure(
+        image=_solid_sync_image(active) if solid else _sync_image(active),
+        fg_color=theme.PRIMARY_CONTAINER if active else "transparent",
+        hover_color=theme.PRIMARY_CONTAINER if active else theme.SURFACE_CONTAINER_HIGH,
+    )
 
 
 def make_clickable(widget: ctk.CTkBaseClass, on_click, skip=None) -> None:
@@ -244,17 +285,17 @@ def toolbar_button(master, text: str, command) -> ctk.CTkButton:
     )
 
 
-def sync_button(master, command=None) -> ctk.CTkButton:
-    """Botón con el icono de sincronización (sin fondo)."""
+def sync_button(master, command=None, active: bool = False, solid: bool = False) -> ctk.CTkButton:
+    """Botón de sincronización. `solid` usa el segundo icono; `active` le pone fondo (marcado)."""
     button = ctk.CTkButton(
         master,
-        image=_sync_image(),
+        image=_solid_sync_image(active) if solid else _sync_image(active),
         text="",
         width=36,
         height=36,
         corner_radius=theme.RADIUS["s"],
-        fg_color="transparent",
-        hover_color=theme.SURFACE_CONTAINER_HIGH,
+        fg_color=theme.PRIMARY_CONTAINER if active else "transparent",
+        hover_color=theme.PRIMARY_CONTAINER if active else theme.SURFACE_CONTAINER_HIGH,
         command=command,
     )
     set_hand_cursor(button)  # sin comando, CTk no le pone el cursor de mano solo
@@ -313,6 +354,60 @@ class Screen(ctk.CTkFrame):
         frame.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(row, weight=1)
         return frame
+
+    def align_placed_right(self, widget) -> None:
+        """Ajusta un widget colocado con `place` (anclado a la derecha) para que acabe donde las filas.
+
+        El listado lleva barra de desplazamiento, así que sus filas acaban antes que el borde de la
+        pantalla; hay que medirlo con la ventana ya dibujada.
+        """
+        self._placed_right = widget
+        self.after(60, self._apply_placed_right)
+
+    def _apply_placed_right(self) -> None:
+        widget = self._placed_right
+        first = getattr(self, "_first_row", None)
+        if not self.winfo_exists() or first is None or first.winfo_width() <= 1:
+            self.after(80, self._apply_placed_right)  # aún no hay medidas; reintenta
+            return
+        outer = self._list._parent_frame  # marco con la barra de desplazamiento incluida
+        list_right = outer.winfo_rootx() + outer.winfo_width()
+        row_right = first.winfo_rootx() + first.winfo_width()
+        inset = max(list_right - row_right, 0)
+        widget.place(relx=1.0, rely=0.5, anchor="e", x=-(theme.SPACE["l"] + inset))
+
+    def build_actions(self, row: int, add_button_factory=None) -> None:
+        """Fila de acciones: «Iniciar sincronización» a la derecha y, si se pasa, el «+» centrado.
+
+        El botón de iniciar acaba donde acaban las filas de la lista (se mide al dibujar).
+        """
+        actions = ctk.CTkFrame(self, fg_color=theme.SURFACE, corner_radius=0, height=56)
+        actions.grid(row=row, column=0, sticky="ew", pady=(0, theme.SPACE["m"]))
+        actions.grid_propagate(False)
+        if add_button_factory is not None:
+            add_button_factory(actions).place(relx=0.5, rely=0.5, anchor="center")
+        start = self.start_button(actions)
+        start.place(relx=1.0, rely=0.5, anchor="e", x=-theme.SPACE["l"])
+        self.align_placed_right(start)
+
+    def start_button(self, master) -> ctk.CTkButton:
+        """Botón para empezar la sincronización de lo que esté marcado."""
+        return ctk.CTkButton(
+            master,
+            text="Iniciar sincronización",
+            width=180,
+            height=36,
+            corner_radius=theme.RADIUS["s"],
+            fg_color=theme.PRIMARY,
+            hover_color=theme.BRAND_ORANGE,
+            text_color=theme.ON_PRIMARY,
+            font=ctk.CTkFont(size=14, weight="bold"),
+            command=self.start_sync,
+        )
+
+    def start_sync(self) -> None:
+        """Inicia la sincronización (todavía sin conectar con el motor)."""
+        # TODO: conectar con el motor de sincronización.
 
     def align_trailing(self, widget: ctk.CTkFrame, row: int, pady) -> None:
         """Recoloca `widget` para que su borde derecho coincida con el final de las filas del listado.
@@ -490,7 +585,19 @@ class MainScreen(Screen):
         self._sync_row = ctk.CTkFrame(self, fg_color=theme.SURFACE, corner_radius=0)
         self._sync_row.grid(row=2, column=0, sticky="ew", padx=theme.SPACE["l"], pady=(theme.SPACE["m"], 0))
         self._sync_row.grid_columnconfigure(0, weight=1)
-        sync_button(self._sync_row, command=self._toggle_sync_mode).grid(row=0, column=1, sticky="e")
+        sync_button(self._sync_row, command=self._toggle_sync_mode, active=self.app.sync_mode).grid(
+            row=0, column=2, sticky="e"
+        )
+        self._folder_buttons: dict[int, ctk.CTkButton] = {}
+        self._select_all_button: ctk.CTkButton | None = None
+        if self.app.sync_mode:  # al activar el modo, aparece a la derecha del icono de sync
+            self._select_all_button = sync_button(
+                self._sync_row,
+                command=self._toggle_mark_all,
+                active=self.app.all_marked(),
+                solid=True,
+            )
+            self._select_all_button.grid(row=0, column=3, sticky="w", padx=(theme.SPACE["s"], 0))
 
         list_frame = self.build_list(row=3, bottom=theme.SPACE["m"])
         self._list = list_frame
@@ -502,7 +609,7 @@ class MainScreen(Screen):
                 icon,
                 name,
                 subtitle=path,
-                trailing_factory=self._folder_trailing_factory(synced, total),
+                trailing_factory=self._folder_trailing_factory(i, synced, total),
             )
             row.grid(row=i, column=0, sticky="ew", pady=(0 if i == 0 else theme.SPACE["s"], 0))
             make_clickable(
@@ -512,14 +619,19 @@ class MainScreen(Screen):
             )
             self._first_row = self._first_row or row
 
-        # Botón de añadir carpeta: debajo de la lista, centrado.
-        self._add_button().grid(row=4, column=0, pady=(0, theme.SPACE["m"]))
+        # Debajo de la lista: añadir carpeta (centrado) e iniciar (a la derecha).
+        self._actions_row(row=4)
         self.align_trailing(self._sync_row, row=2, pady=(theme.SPACE["m"], 0))
 
-    def _folder_trailing_factory(self, synced: int, total: int):
+    def _folder_trailing_factory(self, index: int, synced: int, total: int):
         """A la derecha de cada carpeta: su contador o, en modo sync, su propio botón de sync."""
         if self.app.sync_mode:
-            return lambda row: sync_button(row)
+            def make(row):
+                button = sync_button(row, active=index in self.app.marked)
+                button.configure(command=lambda: self._toggle_mark(index))
+                self._folder_buttons[index] = button
+                return button
+            return make
         return lambda row: ctk.CTkLabel(
             row, text=f"{synced}/{total}", text_color=theme.ON_SURFACE_VARIANT, font=ctk.CTkFont(size=13)
         )
@@ -529,10 +641,37 @@ class MainScreen(Screen):
         self.app.sync_mode = not self.app.sync_mode
         self.app.show(MainScreen)  # repinta la lista
 
-    def _add_button(self) -> ctk.CTkButton:
+    def _toggle_mark(self, index: int) -> None:
+        """Marca o desmarca el botón de sync de una carpeta."""
+        if index in self.app.marked:
+            self.app.marked.discard(index)
+        else:
+            self.app.marked.add(index)
+        self._paint_marks()
+
+    def _toggle_mark_all(self) -> None:
+        """Marca (o desmarca) los botones de sync de todas las carpetas."""
+        if self.app.all_marked():
+            self.app.marked.clear()
+        else:
+            self.app.marked = set(range(len(self.app.folders)))
+        self._paint_marks()
+
+    def _paint_marks(self) -> None:
+        """Refresca el estado de los botones, sin volver a montar la pantalla."""
+        for index, button in self._folder_buttons.items():
+            paint_sync_button(button, index in self.app.marked)
+        if self._select_all_button is not None:
+            paint_sync_button(self._select_all_button, self.app.all_marked(), solid=True)
+
+    def _actions_row(self, row: int) -> None:
+        """Debajo de la lista: el botón de añadir (centrado) y el de iniciar (a la derecha)."""
+        self.build_actions(row, add_button_factory=self._add_button)
+
+    def _add_button(self, master) -> ctk.CTkButton:
         """Botón redondo para añadir carpetas, sin fondo."""
         return ctk.CTkButton(
-            self,
+            master,
             text="+",
             width=56,
             height=56,
@@ -559,18 +698,19 @@ class FolderScreen(Screen):
     def __init__(self, master, folder_name: str):
         super().__init__(master)
         self.folder_name = folder_name
+        self._song_buttons: dict[int, ctk.CTkButton] = {}
+        self._select_all_button: ctk.CTkButton | None = None
         self.build_header()
         self._header = self.build_title_row(
             row=2,
             title=folder_name,
             back_command=lambda: self.app.show(MainScreen),
-            trailing_factory=sync_button,
+            trailing_factory=self._header_actions,
         )
         list_frame = self.build_list(row=3)
         self._list = list_frame
 
         icon = _icon_image(_note_icon)
-        sync = _sync_image()
         self._first_row = None
         for i, (title, artist, _duration) in enumerate(SAMPLE_SONGS):
             row = ListRow(
@@ -578,12 +718,64 @@ class FolderScreen(Screen):
                 icon,
                 title,
                 subtitle=artist,
-                trailing_factory=lambda r: ctk.CTkLabel(r, image=sync, text=""),
+                trailing_factory=self._song_trailing(i),
             )
             row.grid(row=i, column=0, sticky="ew", pady=(0 if i == 0 else theme.SPACE["s"], 0))
             self._first_row = self._first_row or row
 
+        self.build_actions(row=4)  # botón de iniciar sincronización
         self.align_trailing(self._header, row=2, pady=(theme.SPACE["l"], 0))
+
+    def _header_actions(self, header) -> ctk.CTkFrame:
+        """Icono de sync (activa el modo) y, si está activo, el de marcar todas las canciones."""
+        group = ctk.CTkFrame(header, fg_color="transparent")
+        sync_button(group, command=self._toggle_sync_mode, active=self.app.sync_mode).pack(side="left")
+        if self.app.sync_mode:
+            self._select_all_button = sync_button(
+                group, command=self._toggle_mark_all, active=self.app.all_songs_marked(), solid=True
+            )
+            self._select_all_button.pack(side="left", padx=(theme.SPACE["s"], 0))
+        return group
+
+    def _song_trailing(self, index: int):
+        """A la derecha de cada canción: su icono de sync o, en modo sync, su propio botón."""
+        if self.app.sync_mode:
+            def make(row):
+                button = sync_button(row, active=index in self.app.marked_songs)
+                button.configure(command=lambda: self._toggle_mark(index))
+                self._song_buttons[index] = button
+                return button
+            return make
+        sync = _sync_image()
+        return lambda row: ctk.CTkLabel(row, image=sync, text="")
+
+    def _toggle_sync_mode(self) -> None:
+        """Activa o desactiva el modo sync en la lista de canciones."""
+        self.app.sync_mode = not self.app.sync_mode
+        self.app.show(FolderScreen, self.folder_name)
+
+    def _toggle_mark(self, index: int) -> None:
+        """Marca o desmarca el botón de sync de una canción."""
+        if index in self.app.marked_songs:
+            self.app.marked_songs.discard(index)
+        else:
+            self.app.marked_songs.add(index)
+        self._paint_marks()
+
+    def _toggle_mark_all(self) -> None:
+        """Marca (o desmarca) los botones de sync de todas las canciones."""
+        if self.app.all_songs_marked():
+            self.app.marked_songs.clear()
+        else:
+            self.app.marked_songs = set(range(len(SAMPLE_SONGS)))
+        self._paint_marks()
+
+    def _paint_marks(self) -> None:
+        """Refresca el estado de los botones, sin volver a montar la pantalla."""
+        for index, button in self._song_buttons.items():
+            paint_sync_button(button, index in self.app.marked_songs)
+        if self._select_all_button is not None:
+            paint_sync_button(self._select_all_button, self.app.all_songs_marked(), solid=True)
 
 
 class KitMuxApp(ctk.CTk):
@@ -606,6 +798,10 @@ class KitMuxApp(ctk.CTk):
         self.folders: list[tuple[str, str, int, int]] = list(SAMPLE_FOLDERS)
         # Con el modo sync activo, cada carpeta muestra su propio botón en vez del contador.
         self.sync_mode = False
+        # Índices de las carpetas marcadas (botones de sync seleccionados).
+        self.marked: set[int] = set()
+        # Índices de las canciones marcadas (pantalla de una carpeta).
+        self.marked_songs: set[int] = set()
 
         # Banda de dispositivos: vive en la ventana, así se mantiene al cambiar de pantalla.
         self._footer = ctk.CTkFrame(self, fg_color=theme.SURFACE, corner_radius=0)
@@ -619,6 +815,14 @@ class KitMuxApp(ctk.CTk):
 
     def add_folder(self, path: str) -> None:
         self.folders.append((Path(path).name or path, path, 0, 0))
+
+    def all_marked(self) -> bool:
+        """¿Están marcadas todas las carpetas?"""
+        return bool(self.folders) and len(self.marked) == len(self.folders)
+
+    def all_songs_marked(self) -> bool:
+        """¿Están marcadas todas las canciones?"""
+        return bool(SAMPLE_SONGS) and len(self.marked_songs) == len(SAMPLE_SONGS)
 
     def show(self, screen_cls: type[Screen], *args) -> None:
         """Muestra una pantalla, sustituyendo la actual (la banda de dispositivos no se toca)."""
